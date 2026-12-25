@@ -66,7 +66,8 @@ No agent? [Set it up by hand](docs/setup-by-hand.md).
 
 After that, [daily use](docs/daily-use.md) says how to give it work, watch an agent, update
 the PC and [remove t3os](docs/daily-use.md#remove-t3os). [Why agents need this](docs/why.md)
-has the longer story.
+has the longer story. [Servers and VPSes](docs/vps.md) covers static networks and keeping
+an existing machine's files.
 
 ## What it does to the PC
 
@@ -118,8 +119,10 @@ Ultra) and two servers run versions from before 0.0.1.
 - **No rollback.** An update saves the files that it changes. If an agent breaks the
   system, you repair it or install again.
 - **No backup.** Push your work to Git. Everything else is on one disk.
-- **No VPS.** The installer needs a network that gives out addresses (DHCP). Many rented
-  servers do not have one, and then the first start waits forever.
+- **Servers and virtual machines** use a static address and a chosen disk through build
+  settings (`T3OS_NET_*`, `T3OS_DISK`, `T3OS_ERASE`), and `stick/apply.sh` puts t3os on
+  an existing Ubuntu 26.04 machine without erasing it. [VPS and servers](docs/vps.md)
+  has the details.
 - **The firewall trusts your own network.** People in the same office or house can open a
   server that an agent starts. [Open a port or turn it off](docs/security.md#the-firewall)
 - **No disk encryption.** Whoever takes the PC can read the logins on it.

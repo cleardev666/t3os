@@ -19,6 +19,28 @@ the diff does not: why, when to skip it, what it closes, and how to see that it 
 "New installs only" lists changes that an installed box cannot get, such as the disk
 layout.
 
+## Unreleased
+
+This fork adds servers and virtual machines (VPSes), and an in-place way to keep an
+existing machine and its files. [docs/vps.md](docs/vps.md) has the settings and the steps.
+
+### On a box you already have
+
+Nothing.
+
+### New installs only
+
+- **Static Ethernet:** `T3OS_NET_IPV4`, `T3OS_NET_GATEWAY`, `T3OS_NET_DNS` and, when
+  needed, `T3OS_NET_IPV6`, `T3OS_NET_GATEWAY6` and `T3OS_NET_IFACE` write
+  `/etc/netplan/60-t3os.yaml` instead of the DHCP config. Checked before the downloads.
+- **Disk and erase:** `T3OS_DISK` installs on the named disk and leaves the other disks
+  alone. `T3OS_ERASE=1` adds `t3os.erase` to the first boot menu entry, so a server with
+  no keyboard and screen installs over a disk that has data.
+- **In place:** `stick/apply.sh` applies t3os to an Ubuntu 26.04 machine that is already
+  running, with the staged folder that `build.sh` leaves. It keeps the disk, the files,
+  the network settings, the host name and the SSH host key, and lets the first boot
+  install the tools and the agent screen as usual.
+
 ## v0.0.5
 
 Two fixes from a security review. SSH keeps passwords off even when another settings

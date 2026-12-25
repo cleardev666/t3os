@@ -228,7 +228,10 @@ instead of the link, or a rented server, they say so:
   with a short expiry.
 - **Console password:** the console is locked, and SSH uses keys. `openssl passwd -6` makes
   the hash for `T3OS_PASSWORD_HASH`. Without it, set a password on the PC later.
-- **A rented server (VPS)** is not supported yet. Say so and stop.
+- **A rented server (VPS):** follow [docs/vps.md](../docs/vps.md). It has the static network
+  and disk settings (`T3OS_NET_*`, `T3OS_DISK`, `T3OS_ERASE`, `T3OS_PASSWORD_HASH`) and
+  `stick/apply.sh` for a machine whose data has to stay. The rest of this playbook is for a
+  PC and a USB stick.
 
 ## 5. Write the build settings
 

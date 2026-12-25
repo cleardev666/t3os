@@ -35,6 +35,19 @@
 #                                 already installed, so first boot downloads much less. A
 #                                 release downloads its own. A file name uses that file instead,
 #                                 and `none` builds without one.
+#   T3OS_DISK                     servers and VMs: the disk to install on, for example
+#                                 /dev/vda, instead of the largest internal disk. The other
+#                                 disks are not touched.
+#   T3OS_ERASE                    1: the install may erase a disk that has data, without a
+#                                 keypress in the boot menu. Needs T3OS_DISK when the machine
+#                                 has more than one disk. See docs/vps.md.
+#   T3OS_NET_IPV4                 servers and VMs: static IPv4 address with prefix, for
+#                                 example 203.0.113.10/24. Without it, Ethernet uses DHCP.
+#                                 T3OS_NET_GATEWAY is then required, and T3OS_NET_DNS
+#                                 defaults to 1.1.1.1,9.9.9.9.
+#   T3OS_NET_IPV6, T3OS_NET_GATEWAY6  the same for a static IPv6 address.
+#   T3OS_NET_IFACE                the interface for the static address: a name or a pattern
+#                                 such as eth0 or en*. Default: en* and eth*.
 #
 # Output: stick/.cache/t3os-<version>-<commit>.iso. It holds the Wi-Fi password,
 # the Tailscale key, and the SSH host key, so keep the stick private. .cache/ stays
@@ -152,6 +165,8 @@ allowed = {
     "T3OS_HOSTNAME_PREFIX", "T3OS_TIMEZONE", "T3OS_PASSWORD_HASH", "T3CODE_CHANNEL",
     "WIFI_SSID", "WIFI_PASS_FILE", "WIFI_PASS", "TS_AUTHKEY_FILE", "TS_AUTHKEY",
     "TS_TAGS", "T3OS_HOME", "EXTRA_CMDLINE", "T3OS_INSTALL_PING", "DO_NOT_TRACK", "T3OS_LAYER",
+    "T3OS_DISK", "T3OS_ERASE", "T3OS_NET_IPV4", "T3OS_NET_GATEWAY", "T3OS_NET_IPV6",
+    "T3OS_NET_GATEWAY6", "T3OS_NET_DNS", "T3OS_NET_IFACE",
 }
 with open(sys.argv[1]) as f:
     for line_no, line in enumerate(f, 1):
@@ -231,6 +246,92 @@ if [[ -n ${WIFI_SSID:-} && -n ${WIFI_PASS:-} && ! $WIFI_PASS =~ ^[0-9A-Fa-f]{64}
 fi
 [[ -z ${TS_AUTHKEY_FILE:-} ]] || TS_AUTHKEY=$(tr -d '[:space:]' <"$TS_AUTHKEY_FILE")
 
+# Servers and virtual machines (docs/vps.md). The installer reads T3OS_DISK and
+# T3OS_ERASE from the stick's settings; early.sh uses them.
+disk=
+if [[ -n ${T3OS_DISK:-} ]]; then
+  [[ $T3OS_DISK =~ ^(/dev/)?[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+    fail "T3OS_DISK '$T3OS_DISK' is not a disk name such as /dev/vda"
+  disk=/dev/${T3OS_DISK#/dev/}
+fi
+erase=${T3OS_ERASE:-0}
+[[ $erase =~ ^(0|1)$ ]] || fail "T3OS_ERASE must be 1 or 0"
+
+# Static Ethernet for servers and virtual machines (docs/vps.md). late.sh puts
+# this file at /etc/netplan/60-t3os.yaml. Without T3OS_NET_* it writes a DHCP
+# config for en* and eth* instead. Checked here, before the big downloads.
+network_yaml=
+if [[ -n ${T3OS_NET_IPV4:-}${T3OS_NET_IPV6:-}${T3OS_NET_GATEWAY:-}${T3OS_NET_GATEWAY6:-}${T3OS_NET_DNS:-}${T3OS_NET_IFACE:-} ]]; then
+  network_yaml=$(python3 - "${T3OS_NET_IPV4:-}" "${T3OS_NET_GATEWAY:-}" "${T3OS_NET_IPV6:-}" \
+    "${T3OS_NET_GATEWAY6:-}" "${T3OS_NET_DNS:-}" "${T3OS_NET_IFACE:-}" <<'PY'
+import ipaddress, json, re, sys
+v4, gw4, v6, gw6, dns, iface = sys.argv[1:]
+def fail(message):
+    sys.exit("build: " + message)
+def interface(value, kind, label):
+    example = "203.0.113.10/24" if kind == 4 else "2001:db8::10/64"
+    # Newer Pythons take a bare address as /32 or /128. A prefix is required:
+    # an address without one is almost never what a server should have.
+    try:
+        net = ipaddress.ip_interface(value) if "/" in value else None
+    except ValueError:
+        net = None
+    if net is None:
+        fail(f"{label} '{value}' is not an IP address with a prefix, such as {example}")
+    if net.version != kind:
+        fail(f"{label} '{value}' is not an IPv{kind} address")
+    return net
+def gateway(value, kind, label):
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        fail(f"{label} '{value}' is not an IP address")
+    if ip.version != kind:
+        fail(f"{label} '{value}' is not an IPv{kind} address")
+    return ip
+if not (v4 or v6):
+    fail("T3OS_NET_GATEWAY, T3OS_NET_GATEWAY6, T3OS_NET_DNS and T3OS_NET_IFACE need T3OS_NET_IPV4 or T3OS_NET_IPV6")
+if gw4 and not v4:
+    fail("T3OS_NET_GATEWAY needs T3OS_NET_IPV4")
+if gw6 and not v6:
+    fail("T3OS_NET_GATEWAY6 needs T3OS_NET_IPV6")
+addresses, routes = [], []
+for value, gw, kind, label, gw_label in ((v4, gw4, 4, "T3OS_NET_IPV4", "T3OS_NET_GATEWAY"),
+                                         (v6, gw6, 6, "T3OS_NET_IPV6", "T3OS_NET_GATEWAY6")):
+    if not value:
+        continue
+    net = interface(value, kind, label)
+    if not gw:
+        fail(f"{gw_label} is required with {label}")
+    addresses.append(str(net))
+    # A gateway outside the subnet (a /32 or /128 address) needs an on-link route.
+    via = gateway(gw, kind, gw_label)
+    routes.append((str(via), via not in net.network))
+servers = [s for s in re.split(r"[,\s]+", dns.strip()) if s] if dns.strip() else ["1.1.1.1", "9.9.9.9"]
+for server in servers:
+    try:
+        ipaddress.ip_address(server)
+    except ValueError:
+        fail(f"T3OS_NET_DNS '{server}' is not an IP address")
+if iface and not re.fullmatch(r"[A-Za-z0-9*?_.-]+", iface):
+    fail(f"T3OS_NET_IFACE '{iface}' is not an interface name or a pattern such as eth0 or en*")
+q = json.dumps
+lines = ["network:", "  version: 2", "  ethernets:"]
+for key, name in zip(("lan", "lan-eth"), [iface] if iface else ["en*", "eth*"]):
+    lines += [f"    {key}:", f"      match: {{name: {q(name)}}}", "      dhcp4: false", "      dhcp6: false",
+              "      optional: true", "      addresses: [" + ", ".join(q(a) for a in addresses) + "]"]
+    if routes:
+        lines.append("      routes:")
+        for via, on_link in routes:
+            lines += ["        - to: default", f"          via: {q(via)}"]
+            if on_link:
+                lines.append("          on-link: true")
+    lines += ["      nameservers:", "        addresses: [" + ", ".join(q(s) for s in servers) + "]"]
+print("\n".join(lines))
+PY
+  )
+fi
+
 fetch_iso
 fetch_layer
 # The staging area contains the same credentials as the finished stick.
@@ -240,7 +341,7 @@ rm -rf "$stage"
 mkdir -p "$stage/t3os/root/usr/local/share/t3os"
 cp -R "$here/root/." "$stage/t3os/root/"
 find "$stage/t3os/root" -name .DS_Store -exec rm -f {} +
-cp "$here/early.sh" "$here/late.sh" "$here/screen.sh" "$stage/t3os/"
+cp "$here/early.sh" "$here/late.sh" "$here/screen.sh" "$here/apply.sh" "$stage/t3os/"
 # First boot runs this for the dev tools.
 cp "$here/install-linux-user.sh" "$stage/t3os/root/usr/local/share/t3os/"
 # For the `t3os` command: the doctor, and the guide for a PC that is offline.
@@ -296,6 +397,8 @@ cp "$keys/ssh_host_ed25519_key" "$keys/ssh_host_ed25519_key.pub" "$stage/t3os/"
   echo "T3CODE_CHANNEL=$channel"
   echo "T3OS_INSTALL_PING=$ping"
   echo "T3OS_LOCK_PASSWORD=$([[ -n ${T3OS_PASSWORD_HASH:-} ]] && echo 0 || echo 1)"
+  echo "T3OS_DISK=$disk"
+  echo "T3OS_ERASE=$erase"
 } >"$stage/t3os/settings"
 # Any valid hash when there is none: late.sh locks the password then.
 hash=${T3OS_PASSWORD_HASH:-'$6$t3oslocked$U93gyTsCzTbERqNO60rU5PnMWUpYILx2cUWJBeZ0wnRII1qW6Hu/beGK8UmDz0ox0xBFgf8hijKHsNDRkk5y9/'}
@@ -326,6 +429,9 @@ for name in names:
     print(f"          password: {json.dumps(password)}")
 PY
 fi
+
+# Static Ethernet for servers and virtual machines, checked before the downloads.
+if [[ -n $network_yaml ]]; then printf '%s\n' "$network_yaml" >"$stage/t3os/network.yaml"; fi
 # An OAuth secret needs tags and the flags that make its node permanent and
 # preapproved. A plain auth key joins as the key's owner, with tags only if set.
 if [[ -n ${TS_AUTHKEY:-} ]]; then
@@ -374,10 +480,13 @@ if [[ -z $layer ]]; then
 fi
 
 # The menu starts the install by itself only when the internal disks are empty.
+# T3OS_ERASE=1 adds t3os.erase to that first entry, so a server that has no
+# keyboard and screen still installs over a disk that has data.
 title=${release/ (/, }
-python3 - "$here/grub.cfg" "${EXTRA_CMDLINE:-}" "${title%)}" >"$stage/grub.cfg" <<'PY'
+python3 - "$here/grub.cfg" "${EXTRA_CMDLINE:-}" "${title%)}" "$erase" >"$stage/grub.cfg" <<'PY'
 import sys
-print(open(sys.argv[1]).read().replace("@EXTRA_CMDLINE@", sys.argv[2]).replace("@RELEASE@", sys.argv[3]), end="")
+print(open(sys.argv[1]).read().replace("@EXTRA_CMDLINE@", sys.argv[2]).replace("@RELEASE@", sys.argv[3])
+      .replace("@ERASE@", " t3os.erase" if sys.argv[4] == "1" else ""), end="")
 PY
 
 maps=(-map "$stage/autoinstall.yaml" /autoinstall.yaml

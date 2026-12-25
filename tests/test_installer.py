@@ -13,7 +13,8 @@ from pathlib import Path
 STICK = Path(__file__).resolve().parents[1] / "stick"
 GUARD = (STICK / "early.sh").read_text().replace("/proc/cmdline", "/dev/stdin") \
     .replace("/autoinstall.yaml", '"$answers"').replace("/sys/block", "$sys").replace("/sys/dev/block", "$sys/dev/block") \
-    .replace("sh /cdrom/t3os/screen.sh", ":").replace("/run/t3os/disk", "$sys/disk")
+    .replace("sh /cdrom/t3os/screen.sh", ":").replace("/run/t3os/disk", "$sys/disk") \
+    .replace("/cdrom/t3os/settings", "$sys/settings")
 # $full is the disk with data, and $layout says what is on it.
 PROBES = r"""
 udevadm() { :; }
@@ -41,11 +42,13 @@ USB_SSD = "sdd disk 2000000000000 0 usb"
 
 
 class DiskGuardTests(unittest.TestCase):
-    def install(self, *disks, flag="t3os.auto", full="", layout="partitions", boot="8:1", stick=STICK_DISK):
+    def install(self, *disks, flag="t3os.auto", full="", layout="partitions", boot="8:1", stick=STICK_DISK, settings=""):
         """The disk that early.sh gives to the installer, or its message when it stops."""
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp, "autoinstall.yaml")
             shutil.copy(STICK / "autoinstall.yaml", config)
+            if settings:
+                Path(tmp, "settings").write_text(settings)
             card = Path(tmp, "mmcblk1/device")
             card.mkdir(parents=True)
             (card / "type").write_text("SD\n")
@@ -124,6 +127,37 @@ class DiskGuardTests(unittest.TestCase):
 
     def test_data_on_a_usb_drive_does_not_stop_the_install(self):
         self.assertEqual(self.install(NVME, USB_SSD, full="sdd"), "nvme0n1")
+
+    def test_t3os_disk_takes_the_named_disk_and_leaves_the_rest_alone(self):
+        # A server with an empty disk and a larger one that has data. T3OS_DISK takes
+        # the empty one; the data disk is not in the way and is not touched.
+        settings = "T3OS_DISK=/dev/nvme0n1\nT3OS_ERASE=0\n"
+        self.assertEqual(self.install(NVME, HARD_DISK, full="sdc", settings=settings), "nvme0n1")
+        self.assertEqual(self.install(NVME, settings="T3OS_DISK=nvme0n1\n"), "nvme0n1")  # without /dev/
+        self.assertIn("DISK-TOO-SMALL: ", self.install(NVME, "sdg disk 16000000000 0 sata", settings="T3OS_DISK=/dev/sdg\n"))
+
+    def test_t3os_disk_that_is_not_there_says_which_disks_there_are(self):
+        message = self.install(NVME, settings="T3OS_DISK=/dev/vda\n")
+        self.assertIn("DISK-NOT-FOUND: T3OS_DISK is /dev/vda, and this PC has no such disk. "
+                      "The installer found: /dev/nvme0n1 (1T Disk)", message)
+        self.assertIn("for example T3OS_DISK=/dev/nvme0n1", message)
+
+    def test_t3os_disk_with_data_needs_t3os_erase_or_the_erase_entry(self):
+        message = self.install(NVME, SSD, full="nvme0n1", settings="T3OS_DISK=/dev/nvme0n1\n")
+        self.assertIn("DISK-NOT-EMPTY: /dev/nvme0n1 (1T Disk) is not empty. Nothing was erased.", message)
+        self.assertIn("set T3OS_ERASE=1", message)
+        for settings, flag in (("T3OS_DISK=/dev/nvme0n1\nT3OS_ERASE=1\n", "t3os.auto"),
+                               ("T3OS_DISK=/dev/nvme0n1\n", "t3os.erase")):
+            with self.subTest(settings=settings, flag=flag):
+                self.assertEqual(self.install(NVME, SSD, full="nvme0n1", settings=settings, flag=flag), "nvme0n1")
+
+    def test_t3os_erase_installs_without_a_keypress(self):
+        self.assertEqual(self.install(NVME, full="nvme0n1", settings="T3OS_ERASE=1\n"), "nvme0n1")
+        # Still one disk: with more than one, T3OS_DISK has to say which.
+        message = self.install(NVME, HARD_DISK, full="sdc", settings="T3OS_ERASE=1\n")
+        self.assertIn("SEVERAL-DISKS: ", message)
+        self.assertNotIn("DISKS-NOT-EMPTY", message)
+        self.assertIn("set T3OS_DISK", message)
 
 
 class ScreenTests(unittest.TestCase):
